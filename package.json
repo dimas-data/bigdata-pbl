@@ -1,0 +1,11 @@
+{
+  "name": "lms-etl",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "etl": "node src/pipeline/etl_pipeline.js"
+  },
+  "dependencies": {
+    "mongodb": "^6.8.0"
+  }
+}

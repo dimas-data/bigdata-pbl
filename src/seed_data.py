@@ -1,85 +1,122 @@
-import hashlib
-import random
-from faker import Faker
-from pymongo import MongoClient
+"""Load the generated CSVs in data/raw/ into MongoDB Atlas.
 
-# Initialize Faker
-fake = Faker()
+Usage:
+    export MONGO_URI="mongodb+srv://<user>:<password>@<cluster>/"   # never hardcode this
+    python src/seed_data.py               # seed collections only
+    python src/seed_data.py --analytics   # seed + build analytics_* collections
+"""
+import argparse
+import json
+import os
+import sys
 
-CONNECTION_STRING = "mongodb+srv://aw240063_db_user:gGyOiKbdxxKOpFd0@lms.g7e6mh4.mongodb.net/"
+import pandas as pd
 
-def hash_name(name_string):
-    return hashlib.sha256(name_string.encode('utf-8')).hexdigest()
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RAW_DATA_DIR = os.path.join(BASE_DIR, "data", "raw")
 
-try:
-    client = MongoClient(CONNECTION_STRING)
-    db = client["LMS_Database"]
-    print(" Successfully connected to MongoDB Atlas!")
+DB_NAME = "LMS_Database"
+COLLECTIONS = {
+    "courses": "courses.csv",
+    "students": "students.csv",
+    "enrollments": "enrollments.csv",
+}
 
-    db.students.delete_many({})
-    db.courses.delete_many({})
-    db.enrollments.delete_many({})
-    print(" Cleared out old test records.")
+LOW_PROGRESS_THRESHOLD = 40
 
-    # 1. GENERATE COURSES 
-    print(" Generating 1,000 courses...")
-    course_ids = []
-    courses_bulk = []
-    faculties = ["FSKTM", "FKEE", "FKM", "FAST", "FPTP"]
-    course_topics = ["Data Science", "Cloud Architecture", "Cybersecurity", "Network Systems", "AI Engineering"]
 
-    for i in range(1, 1001):
-        c_id = f"CRS{1000 + i}"
-        course_ids.append(c_id)
-        courses_bulk.append({
-            "course_id": c_id,
-            "course_name": f"Advanced {random.choice(course_topics)} - Level {random.choice([1, 2, 3])}",
-            "faculty": random.choice(faculties),
-            "credits": random.choice([2, 3, 4])
-        })
-    db.courses.insert_many(courses_bulk)
+def load_records(filename):
+    path = os.path.join(RAW_DATA_DIR, filename)
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{path} not found. Run `python src/generate_data.py` first.")
+    df = pd.read_csv(path)
+    # JSON round-trip converts numpy types to plain Python types that pymongo accepts
+    return json.loads(df.to_json(orient="records"))
 
-    # 2. GENERATE STUDENTS WITH DATA MASKING 
-    print("🎓 Generating 1,000 students (Applying SHA-256 Masking)...")
-    student_ids = []
-    students_bulk = []
-    majors = ["Data Analytics", "Software Engineering", "Multimedia", "Information Security"]
 
-    for i in range(1, 1001):
-        s_id = f"STU{1000 + i}"
-        student_ids.append(s_id)
-        
-        raw_name = f"{fake.first_name()} {fake.last_name()}"
-        masked_name = hash_name(raw_name)
-        
-        email = f"student{s_id.lower()}@siswa.uthm.edu.my"
-        
-        students_bulk.append({
-            "student_id": s_id,
-            "name": masked_name, 
-            "email": email,
-            "major": random.choice(majors),
-            "enrollment_year": random.choice([2023, 2024, 2025, 2026])
-        })
-    db.students.insert_many(students_bulk)
+def seed_collections(db):
+    for name, filename in COLLECTIONS.items():
+        records = load_records(filename)
+        db[name].delete_many({})
+        db[name].insert_many(records)
+        print(f"  {name}: {db[name].count_documents({})} documents loaded")
 
-    # 3. GENERATE ENROLLMENTS 
-    print(" Generating 1,200 enrollments...")
-    enrollments_bulk = []
 
-    for i in range(1, 1201):
-        fake_login_date = fake.date_between(start_date='-60d', end_date='today').strftime('%Y-%m-%d')
-        enrollments_bulk.append({
-            "enrollment_id": f"ENR{10000 + i}",
-            "student_id": random.choice(student_ids),
-            "course_id": random.choice(course_ids),
-            "progress_percentage": random.randint(0, 100),
-            "last_login_date": fake_login_date,
-            "status": random.choice(["Active", "Completed", "Dropped"])
-        })
-    db.enrollments.insert_many(enrollments_bulk)
+def build_analytics(db):
+    """Same aggregations as the mongo shell scripts, writing to analytics_* collections."""
+    db.enrollments.aggregate([
+        {"$group": {
+            "_id": "$student_id",
+            "total_courses": {"$sum": 1},
+            "average_progress": {"$avg": "$progress_percentage"},
+            "completed_courses": {"$sum": {"$cond": [{"$eq": ["$status", "Completed"]}, 1, 0]}},
+            "dropped_courses": {"$sum": {"$cond": [{"$eq": ["$status", "Dropped"]}, 1, 0]}},
+        }},
+        {"$out": "analytics_student_performance"},
+    ])
 
-    print("\n Success! 3,200 total records generated and SHA-256 masking applied cleanly.")
+    db.enrollments.aggregate([
+        {"$group": {
+            "_id": "$course_id",
+            "total_students": {"$sum": 1},
+            "average_progress": {"$avg": "$progress_percentage"},
+            "active_students": {"$sum": {"$cond": [{"$eq": ["$status", "Active"]}, 1, 0]}},
+            "completed_students": {"$sum": {"$cond": [{"$eq": ["$status", "Completed"]}, 1, 0]}},
+            "dropped_students": {"$sum": {"$cond": [{"$eq": ["$status", "Dropped"]}, 1, 0]}},
+        }},
+        {"$out": "analytics_course_engagement"},
+    ])
 
-except Exception as e:
-    print(f"\n Script failed: {e}")
+    db.enrollments.aggregate([
+        {"$match": {"$or": [
+            {"progress_percentage": {"$lt": LOW_PROGRESS_THRESHOLD}},
+            {"status": "Dropped"},
+        ]}},
+        {"$project": {
+            "_id": 0,
+            "student_id": 1,
+            "course_id": 1,
+            "progress_percentage": 1,
+            "status": 1,
+            "risk_reason": {"$cond": [{"$eq": ["$status", "Dropped"]}, "Dropped course", "Low progress"]},
+        }},
+        {"$out": "analytics_at_risk_students"},
+    ])
+
+    for name in ("analytics_student_performance", "analytics_course_engagement", "analytics_at_risk_students"):
+        print(f"  {name}: {db[name].count_documents({})} documents")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Seed MongoDB from data/raw/ CSVs")
+    parser.add_argument("--analytics", action="store_true", help="also build analytics_* collections")
+    args = parser.parse_args()
+
+    uri = os.getenv("MONGO_URI")
+    if not uri:
+        print("ERROR: MONGO_URI environment variable is not set.", file=sys.stderr)
+        sys.exit(1)
+
+    from pymongo import MongoClient
+
+    try:
+        client = MongoClient(uri, serverSelectionTimeoutMS=10000)
+        client.admin.command("ping")
+        print("Connected to MongoDB Atlas successfully!")
+        db = client[DB_NAME]
+
+        print("Seeding collections...")
+        seed_collections(db)
+
+        if args.analytics:
+            print("Building analytics collections...")
+            build_analytics(db)
+
+        print("SEED COMPLETE.")
+    except Exception as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
