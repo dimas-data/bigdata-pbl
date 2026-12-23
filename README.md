@@ -4,6 +4,13 @@ UTHM Big Data Analytics PBL Project, Group 3 (Education / LMS).
 
 Modernizing a Learning Management System (LMS) to track student progress and course engagement.
 
+![Python](https://img.shields.io/badge/Python-3.x-3776AB?logo=python&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-Aggregation-47A248?logo=mongodb&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-ETL-339933?logo=nodedotjs&logoColor=white)
+![Security](https://img.shields.io/badge/Security-RBAC%20%26%20Masking-d00000)
+![SDG](https://img.shields.io/badge/SDG-4%20Quality%20Education-C5192D)
+![Use](https://img.shields.io/badge/Use-Educational%20%26%20Research-808080)
+
 ## Group 3 Members
 * Ainul Nur'ain Binti Mohd Sayuti
 * Dimas Aditya Bin Mardani
